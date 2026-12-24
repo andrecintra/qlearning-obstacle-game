@@ -909,8 +909,8 @@ export function drawLearningChart(canvas, rewards, epsilons = []) {
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, cssW, cssH);
 
-  const padL = 42;
-  const padR = 12;
+  const padL = cssW < 380 ? 34 : 42;
+  const padR = 10;
   const padT = 10;
   const padB = 18;
   const plotW = cssW - padL - padR;
@@ -924,15 +924,15 @@ export function drawLearningChart(canvas, rewards, epsilons = []) {
   ctx.stroke();
 
   if (rewards.length < 2) {
-    ctx.font = "12px 'Segoe UI', system-ui, sans-serif";
+    const fontSize = cssW < 380 ? 11 : 12;
+    ctx.font = `${fontSize}px 'Segoe UI', system-ui, sans-serif`;
     ctx.fillStyle = "#64748b";
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
-    ctx.fillText(
-      "Clique em 'Iniciar' ou '+100 Épocas' para acompanhar a evolução.",
-      padL + plotW / 2,
-      padT + plotH / 2
-    );
+    const cx = padL + plotW / 2;
+    const cy = padT + plotH / 2;
+    ctx.fillText("Clique em 'Iniciar' ou '+100 Épocas'", cx, cy - fontSize * 0.75);
+    ctx.fillText("para acompanhar a curva de aprendizado.", cx, cy + fontSize * 0.75);
     ctx.textAlign = "left";
     ctx.textBaseline = "alphabetic";
     return;

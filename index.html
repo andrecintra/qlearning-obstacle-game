@@ -22,20 +22,20 @@
         </div>
         <div class="mode-switch" role="tablist" aria-label="Modo de uso">
           <button id="tab-rl" class="mode-btn active" type="button" role="tab" aria-selected="true">
-            🤖 Modo Q-Learning
+            🤖 <span class="tab-long">Modo </span>Q-Learning
           </button>
           <button id="tab-human" class="mode-btn" type="button" role="tab" aria-selected="false">
-            🎮 Modo Jogar
+            🎮 <span class="tab-long">Modo </span>Jogar
           </button>
           <button id="tab-editor" class="mode-btn" type="button" role="tab" aria-selected="false">
-            🛠️ Editor de Níveis
+            🛠️ Editor<span class="tab-long"> de Níveis</span>
           </button>
         </div>
       </header>
 
       <main class="workspace">
-        <!-- Coluna principal: Arena + Barra contextual + Gráficos -->
-        <section class="main-col">
+        <!-- Arena (fica no topo em todas as telas) -->
+        <section class="arena-section">
           <div class="card arena-card">
             <canvas id="game-canvas" width="900" height="450" aria-label="Arena do mini-jogo de obstáculos"></canvas>
 
@@ -79,7 +79,7 @@
                 </div>
                 <div class="editor-actions">
                   <button id="btn-editor-test" class="btn btn-secondary btn-sm" type="button">🎮 Testar Nível</button>
-                  <button id="btn-editor-train" class="btn btn-primary btn-sm" type="button">▶ Treinar IA neste Nível</button>
+                  <button id="btn-editor-train" class="btn btn-primary btn-sm" type="button">▶ Treinar IA<span class="tab-long"> neste Nível</span></button>
                 </div>
               </div>
 
@@ -89,7 +89,10 @@
               </p>
             </div>
           </div>
+        </section>
 
+        <!-- Análises e Guia (abaixo dos controles no mobile; abaixo da arena no desktop) -->
+        <section class="analytics-section">
           <div class="analytics-grid">
             <!-- Card 1: Curva de Aprendizado -->
             <div class="card">
@@ -101,7 +104,7 @@
                 <canvas id="chart-canvas" aria-label="Curva de recompensa por época"></canvas>
               </div>
               <div class="chart-legend">
-                <span><i class="swatch swatch-raw"></i> Recompensa por época</span>
+                <span><i class="swatch swatch-raw"></i> Recompensa</span>
                 <span><i class="swatch swatch-ma"></i> Média móvel (20)</span>
                 <span><i class="swatch swatch-eps"></i> ε (Exploração)</span>
               </div>
@@ -141,7 +144,7 @@
               </div>
               <div class="diag-kpis">
                 <div class="diag-kpi" title="Erro médio absoluto de Bellman |alvo − Q(s,a)|. Funciona como a 'loss' do Q-Learning: cai conforme a tabela converge.">
-                  <span>ERRO TD MÉDIO (|δ|)</span>
+                  <span>ERRO TD (|δ|)</span>
                   <strong id="m-td-error">—</strong>
                   <small>surpresa de Bellman</small>
                 </div>

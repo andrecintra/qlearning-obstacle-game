@@ -57,6 +57,7 @@ body {
 }
 
 .brand-dot {
+  flex-shrink: 0;
   width: 12px;
   height: 12px;
   border-radius: 50%;
@@ -112,11 +113,25 @@ body {
 .workspace {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 340px;
+  grid-template-rows: auto 1fr;
+  grid-template-areas:
+    "arena controls"
+    "analytics controls";
   gap: 14px;
   align-items: start;
 }
 
-.main-col {
+.arena-section {
+  grid-area: arena;
+  min-width: 0;
+}
+
+.side-panel {
+  grid-area: controls;
+}
+
+.analytics-section {
+  grid-area: analytics;
   display: flex;
   flex-direction: column;
   gap: 14px;
@@ -338,11 +353,16 @@ kbd {
 }
 
 .chart-legend {
-  margin-top: 4px;
+  margin-top: 6px;
   display: flex;
-  gap: 16px;
+  flex-wrap: wrap;
+  gap: 6px 14px;
   font-size: 0.72rem;
   color: var(--text-muted);
+}
+
+.chart-legend span {
+  white-space: nowrap;
 }
 
 .swatch {
@@ -459,8 +479,11 @@ kbd {
   background: rgba(15, 23, 42, 0.72);
   border: 1px solid #2b3950;
   border-radius: 8px;
-  padding: 7px 9px;
+  padding: 8px 8px;
   text-align: center;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
 }
 
 .diag-kpi span {
@@ -469,6 +492,7 @@ kbd {
   font-weight: 700;
   letter-spacing: 0.04em;
   color: var(--text-dim);
+  white-space: nowrap;
 }
 
 .diag-kpi strong {
@@ -1050,6 +1074,11 @@ input[type="range"]::-moz-range-thumb {
 @media (max-width: 1040px) {
   .workspace {
     grid-template-columns: 1fr;
+    grid-template-rows: auto;
+    grid-template-areas:
+      "arena"
+      "controls"
+      "analytics";
   }
   .side-panel {
     position: static;
@@ -1057,12 +1086,98 @@ input[type="range"]::-moz-range-thumb {
 }
 
 @media (max-width: 720px) {
+  .app-shell {
+    padding: 10px;
+  }
+  .card {
+    padding: 12px;
+  }
+  .arena-card {
+    padding: 6px;
+  }
+  .mode-switch {
+    width: 100%;
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .mode-btn {
+    padding: 8px 6px;
+    font-size: 0.78rem;
+    text-align: center;
+    white-space: nowrap;
+  }
   .analytics-grid,
   .param-grid,
   .diag-grid {
     grid-template-columns: 1fr;
   }
   .diag-kpis {
-    grid-template-columns: 1fr 1fr 1fr;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 6px;
+  }
+  .diag-kpi {
+    padding: 8px 5px;
+  }
+  .diag-kpi span {
+    font-size: 0.59rem;
+  }
+  .formula {
+    font-size: clamp(0.68rem, 2.7vw, 0.82rem);
+    overflow-x: auto;
+    padding: 8px;
+  }
+  .shortcuts {
+    display: none;
+  }
+  .human-controls {
+    padding: 8px;
+  }
+  .touch-pad {
+    width: 100%;
+  }
+  .touch-btn {
+    flex: 1;
+    min-height: 44px;
+    padding: 8px 6px;
+  }
+  .editor-actions {
+    width: 100%;
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+  }
+  .editor-actions .btn {
+    white-space: nowrap;
+  }
+}
+
+@media (max-width: 520px) {
+  .tab-long,
+  .human-hint {
+    display: none;
+  }
+  .brand h1 {
+    font-size: 1.1rem;
+  }
+  .subtitle {
+    font-size: 0.74rem;
+  }
+  .card-head {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 3px;
+  }
+  .outcome-legend {
+    gap: 6px 12px;
+    font-size: 0.72rem;
+  }
+  .qbar-row {
+    grid-template-columns: 74px 1fr 46px;
+    gap: 6px;
+    font-size: 0.72rem;
+  }
+  .tool-btn,
+  .preset-btn {
+    font-size: 0.74rem;
+    padding: 6px 8px;
   }
 }
