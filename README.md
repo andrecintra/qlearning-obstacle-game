@@ -32,3 +32,7 @@ Depois abra `http://localhost:8000`.
 - `qlearning.js` — agente tabular de Q-Learning (`Float64Array`, PRNG `mulberry32`)
 - `renderer.js` — renderizador 2D em HTML5 Canvas, política visual e gráfico HD
 - `app.js` — controlador de modos, editor e loop `requestAnimationFrame`
+
+## Contato
+
+- **André Cintra** — [Conectar no LinkedIn](https://www.linkedin.com/in/andrefelipecintra/)
