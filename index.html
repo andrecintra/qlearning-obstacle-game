@@ -1,0 +1,437 @@
+<!doctype html>
+<html lang="pt-BR">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Q-Learning Studio — Editor de Níveis & Mini-Jogo 2D</title>
+    <meta
+      name="description"
+      content="Simulação 2D interativa de Aprendizado por Reforço (Q-Learning) com editor de níveis (buracos, armadilhas, obstáculos e plataformas) rodando 100% no navegador."
+    />
+    <link rel="stylesheet" href="./style.css" />
+  </head>
+  <body>
+    <div class="app-shell">
+      <header class="topbar">
+        <div class="brand">
+          <span class="brand-dot" aria-hidden="true"></span>
+          <div>
+            <h1>Q-Learning Studio</h1>
+            <p class="subtitle">Mini-Jogo 2D + Editor de Níveis · 100% no navegador (zero servidor)</p>
+          </div>
+        </div>
+        <div class="mode-switch" role="tablist" aria-label="Modo de uso">
+          <button id="tab-rl" class="mode-btn active" type="button" role="tab" aria-selected="true">
+            🤖 Modo Q-Learning
+          </button>
+          <button id="tab-human" class="mode-btn" type="button" role="tab" aria-selected="false">
+            🎮 Modo Jogar
+          </button>
+          <button id="tab-editor" class="mode-btn" type="button" role="tab" aria-selected="false">
+            🛠️ Editor de Níveis
+          </button>
+        </div>
+      </header>
+
+      <main class="workspace">
+        <!-- Coluna principal: Arena + Barra contextual + Gráficos -->
+        <section class="main-col">
+          <div class="card arena-card">
+            <canvas id="game-canvas" width="900" height="450" aria-label="Arena do mini-jogo de obstáculos"></canvas>
+
+            <!-- Controles touch / ajuda visíveis no Modo Humano -->
+            <div id="human-controls" class="human-controls hidden">
+              <div class="human-hint">
+                Teclado: <kbd>←</kbd> <kbd>→</kbd> ou <kbd>A</kbd>/<kbd>D</kbd> mover ·
+                <kbd>↑</kbd> / <kbd>Espaço</kbd> / <kbd>W</kbd> pular · <kbd>R</kbd> reiniciar
+              </div>
+              <div class="touch-pad">
+                <button id="touch-left" class="touch-btn" type="button" aria-label="Mover para esquerda">←</button>
+                <button id="touch-jump" class="touch-btn touch-jump" type="button" aria-label="Pular">↑ Pular</button>
+                <button id="touch-right" class="touch-btn" type="button" aria-label="Mover para direita">→</button>
+                <button id="touch-reset" class="touch-btn" type="button" aria-label="Reiniciar">↺</button>
+              </div>
+            </div>
+
+            <!-- Barra do Editor de Níveis -->
+            <div id="editor-controls" class="editor-controls hidden">
+              <div class="editor-row">
+                <span class="editor-label">Ferramentas:</span>
+                <div class="tool-group" role="group" aria-label="Ferramentas do editor">
+                  <button class="tool-btn active" data-tool="obstacle" type="button">🚧 Obstáculo</button>
+                  <button class="tool-btn" data-tool="trap" type="button">⚡ Espinhos</button>
+                  <button class="tool-btn" data-tool="pit" type="button">🕳️ Buraco</button>
+                  <button class="tool-btn" data-tool="platform" type="button">🧱 Plataforma</button>
+                  <button class="tool-btn" data-tool="flag" type="button">🚩 Bandeira</button>
+                  <button class="tool-btn" data-tool="start" type="button">🟦 Início</button>
+                  <button class="tool-btn tool-eraser" data-tool="eraser" type="button">🧹 Borracha</button>
+                </div>
+              </div>
+
+              <div class="editor-row editor-row-bottom">
+                <div class="preset-group" role="group" aria-label="Níveis prontos">
+                  <span class="editor-label">Presets:</span>
+                  <button class="preset-btn active" data-preset="level1" type="button">Nível 1</button>
+                  <button class="preset-btn" data-preset="level2" type="button">Nível 2 (Abismo)</button>
+                  <button class="preset-btn" data-preset="level3" type="button">Nível 3 (Duplo)</button>
+                  <button class="preset-btn" data-preset="level4" type="button">Nível 4 (Plataforma)</button>
+                  <button id="btn-clear-level" class="preset-btn preset-clear" type="button">Limpar</button>
+                </div>
+                <div class="editor-actions">
+                  <button id="btn-editor-test" class="btn btn-secondary btn-sm" type="button">🎮 Testar Nível</button>
+                  <button id="btn-editor-train" class="btn btn-primary btn-sm" type="button">▶ Treinar IA neste Nível</button>
+                </div>
+              </div>
+
+              <p class="editor-hint">
+                Clique esquerdo: adicionar / mover · Clique direito em um item: apagar ·
+                Obstáculos e espinhos encaixam automaticamente no chão ou em plataformas.
+              </p>
+            </div>
+          </div>
+
+          <div class="analytics-grid">
+            <!-- Card 1: Curva de Aprendizado -->
+            <div class="card">
+              <div class="card-head">
+                <h2>CURVA DE APRENDIZADO</h2>
+                <span id="chart-meta" class="meta-text">Vitórias (últ. 20): 0% · Recorde: —</span>
+              </div>
+              <div class="chart-wrap">
+                <canvas id="chart-canvas" aria-label="Curva de recompensa por época"></canvas>
+              </div>
+              <div class="chart-legend">
+                <span><i class="swatch swatch-raw"></i> Recompensa por época</span>
+                <span><i class="swatch swatch-ma"></i> Média móvel (20)</span>
+                <span><i class="swatch swatch-eps"></i> ε (Exploração)</span>
+              </div>
+            </div>
+
+            <!-- Card 2: Raio-X da Tabela Q -->
+            <div class="card">
+              <div class="card-head">
+                <h2>RAIO-X DA TABELA Q · Q(s, a)</h2>
+                <span id="qstate-label" class="meta-text">Estado #0: x:[0–29] · chão</span>
+              </div>
+              <div id="qbars-container" class="qbars"></div>
+              <p id="qlast-hint" class="qhint">Estados aprendidos: 0 / 120</p>
+            </div>
+          </div>
+
+          <!-- Card 3: Diagnóstico avançado (Desfechos + Erro TD + Eficiência) -->
+          <div class="card diag-card">
+            <div class="card-head">
+              <h2>DIAGNÓSTICO DO TREINO (ÚLTIMAS 30 ÉPOCAS)</h2>
+              <span id="diag-meta" class="meta-text">Aguardando épocas...</span>
+            </div>
+            <div class="diag-grid">
+              <div class="diag-outcomes">
+                <div class="outcome-bar" aria-label="Distribuição dos desfechos">
+                  <div id="seg-win" class="seg seg-win" style="width: 0%"></div>
+                  <div id="seg-hit" class="seg seg-hit" style="width: 0%"></div>
+                  <div id="seg-fall" class="seg seg-fall" style="width: 0%"></div>
+                  <div id="seg-timeout" class="seg seg-timeout" style="width: 0%"></div>
+                </div>
+                <div class="outcome-legend">
+                  <span><i class="dot dot-win"></i> Vitória: <strong id="out-win">0%</strong></span>
+                  <span><i class="dot dot-hit"></i> Armadilha: <strong id="out-hit">0%</strong></span>
+                  <span><i class="dot dot-fall"></i> Abismo: <strong id="out-fall">0%</strong></span>
+                  <span><i class="dot dot-timeout"></i> Timeout: <strong id="out-timeout">0%</strong></span>
+                </div>
+              </div>
+              <div class="diag-kpis">
+                <div class="diag-kpi" title="Erro médio absoluto de Bellman |alvo − Q(s,a)|. Funciona como a 'loss' do Q-Learning: cai conforme a tabela converge.">
+                  <span>ERRO TD MÉDIO (|δ|)</span>
+                  <strong id="m-td-error">—</strong>
+                  <small>surpresa de Bellman</small>
+                </div>
+                <div class="diag-kpi" title="Média de frames gastos apenas nos episódios vencidos (últimas 20 vitórias).">
+                  <span>PASSOS MÉDIOS</span>
+                  <strong id="m-avg-win-steps">—</strong>
+                  <small>nas vitórias</small>
+                </div>
+                <div class="diag-kpi" title="Menor número de frames já alcançado até a bandeira.">
+                  <span>MELHOR ROTA</span>
+                  <strong id="m-best-steps">—</strong>
+                  <small>recorde (frames)</small>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Guia completo de Q-Learning e hiperparâmetros -->
+          <details class="card info-details" open>
+            <summary>Guia Completo: Como funciona o Q-Learning e quando ajustar cada hiperparâmetro</summary>
+            <div class="info-body">
+              <p>
+                A cada decisão (bloco de <code>6</code> frames), o quadrado observa seu estado discreto
+                (faixa horizontal <code>x</code> + se está no <em>chão</em>, em <em>plataforma</em>, <em>subindo</em> ou <em>descendo</em>
+                → <strong>120 estados × 6 ações = 720 células</strong>), escolhe uma ação e atualiza a Tabela Q usando a
+                <strong>Equação de Bellman</strong>:
+              </p>
+              <div class="formula">Q(s, a) ← Q(s, a) + α · [ r + γ · max Q(s′, a′) − Q(s, a) ]</div>
+
+              <div class="param-grid">
+                <article class="param-card">
+                  <div class="param-head">
+                    <h3>Taxa de aprendizado (α)</h3>
+                    <span class="param-tag">Padrão: 0.25</span>
+                  </div>
+                  <p>
+                    Controla o peso da experiência nova frente ao valor antigo.
+                    <strong>Baixo:</strong> aprende devagar e é muito estável.
+                    <strong>Alto:</strong> reescreve a tabela rápido, mas um erro aleatório pode estragar bons valores já aprendidos.
+                  </p>
+                  <p class="param-example">
+                    <strong>Quando ajustar:</strong> se a curva oscilar demais e o quadrado "desaprender" pulos bons,
+                    baixe para <code>0.10–0.15</code>. Em níveis simples, suba para <code>0.35–0.50</code> para convergir mais depressa.
+                  </p>
+                </article>
+
+                <article class="param-card">
+                  <div class="param-head">
+                    <h3>Desconto do futuro (γ)</h3>
+                    <span class="param-tag">Padrão: 0.95</span>
+                  </div>
+                  <p>
+                    Mede o quanto o agente valoriza recompensas futuras frente às imediatas.
+                    <strong>Baixo:</strong> só enxerga 1–2 passos à frente.
+                    <strong>Alto:</strong> propaga o <code>+100</code> da bandeira de volta até o início da fase.
+                  </p>
+                  <p class="param-example">
+                    <strong>Quando ajustar:</strong> deixe em <code>0.95–0.98</code> em níveis longos ou com plataforma (Nível 4).
+                    Teste <code>0.50</code> para ver o agente ficar "imediatista" e travar antes do obstáculo.
+                  </p>
+                </article>
+
+                <article class="param-card">
+                  <div class="param-head">
+                    <h3>Exploração inicial (ε₀)</h3>
+                    <span class="param-tag">Padrão: 1.00</span>
+                  </div>
+                  <p>
+                    Probabilidade inicial de escolher uma ação <strong>aleatória</strong> em vez de consultar a Tabela Q.
+                    Como a tabela começa zerada, começar explorando tudo permite mapear o nível. <em>(Aplicado ao iniciar/resetar.)</em>
+                  </p>
+                  <p class="param-example">
+                    <strong>Quando ajustar:</strong> mantenha <code>1.00</code> ao treinar do zero.
+                    Só reduza (ex.: <code>0.30</code>) se quiser observar como explorar pouco desde o início limita a descoberta.
+                  </p>
+                </article>
+
+                <article class="param-card">
+                  <div class="param-head">
+                    <h3>Decaimento de ε</h3>
+                    <span class="param-tag">Padrão: 0.985</span>
+                  </div>
+                  <p>
+                    Multiplicador aplicado a <code>ε</code> ao final de cada época (até o piso de <code>0.02</code>).
+                    <strong>Menor (0.950):</strong> para de explorar cedo demais.
+                    <strong>Maior (0.995):</strong> mantém a exploração viva por centenas de épocas.
+                  </p>
+                  <p class="param-example">
+                    <strong>Quando ajustar:</strong> em mapas difíceis do Editor (buracos largos + armadilhas),
+                    suba para <code>0.992–0.995</code> para evitar ficar preso em um mínimo local covarde antes do obstáculo.
+                  </p>
+                </article>
+
+                <article class="param-card">
+                  <div class="param-head">
+                    <h3>Total de épocas</h3>
+                    <span class="param-tag">Padrão: 400</span>
+                  </div>
+                  <p>
+                    Quantidade de partidas completas executadas antes de pausar em <em>Treino Concluído</em>.
+                    Você pode aumentar esse valor depois que o treino acabar e clicar <strong>Iniciar</strong> para continuar a mesma Tabela Q.
+                  </p>
+                  <p class="param-example">
+                    <strong>Quando ajustar:</strong> <code>400</code> resolve o Nível 1; para os Níveis 2–4 ou fases customizadas
+                    com vários perigos, use <code>600–1000</code> (ou clique em <strong>+100 Épocas</strong>).
+                  </p>
+                </article>
+
+                <article class="param-card">
+                  <div class="param-head">
+                    <h3>Reward Shaping (progresso)</h3>
+                    <span class="param-tag param-tag-green">Padrão: ON</span>
+                  </div>
+                  <p>
+                    <strong>ON:</strong> adiciona pequenas dicas densas de progresso (<code>+0.15 × Δx</code>) e um bônus único
+                    (<code>+25</code>) ao cruzar cada perigo.
+                    <strong>OFF:</strong> recompensa esparsa pura (só <code>-100</code> ao morrer e <code>+100</code> na bandeira).
+                  </p>
+                  <p class="param-example">
+                    <strong>Quando ajustar:</strong> deixe <code>ON</code> para treinar rápido em qualquer nível.
+                    Desligue (<code>OFF</code>) com <code>1200–2000</code> épocas e decaimento <code>0.995</code> para ver o desafio real de <em>sparse rewards</em>.
+                  </p>
+                </article>
+
+                <article class="param-card param-card-wide">
+                  <div class="param-head">
+                    <h3>Assistir a cada N épocas &amp; Velocidade visual (FPS)</h3>
+                    <span class="param-tag param-tag-muted">Apenas visualização</span>
+                  </div>
+                  <p>
+                    Não alteram a matemática do aprendizado — controlam apenas <strong>quanto</strong> e <strong>em que ritmo</strong> você acompanha o quadrado ao vivo.
+                  </p>
+                  <p class="param-example">
+                    <strong>Quando ajustar:</strong> use <code>N = 1</code> + <code>30 FPS</code> para analisar em câmera lenta cada pulo e cada barra no Raio-X da Tabela Q.
+                    Use <code>N = 30–50</code> + <code>180–240 FPS</code> para treinar <code>1000+</code> épocas rapidinho.
+                  </p>
+                </article>
+              </div>
+
+              <div class="experiments-box">
+                <h3>3 experimentos rápidos para testar no painel</h3>
+                <ol>
+                  <li><strong>Agente imediatista:</strong> mude <code>γ = 0.50</code>, clique em <em>Resetar</em> + <em>Iniciar</em> e veja o quadrado evitar o salto longo.</li>
+                  <li><strong>Mínimo local covarde:</strong> baixe o <em>Decaimento de ε</em> para <code>0.950</code> — muitas vezes ele aprende a ficar parado para não tomar <code>-100</code> e nunca descobre a bandeira.</li>
+                  <li><strong>Recompensa esparsa pura:</strong> desligue o <em>Reward Shaping</em>, aumente <em>Total de épocas</em> para <code>1200+</code> e <em>Decaimento</em> para <code>0.995</code>, e compare a curva com o modo <code>ON</code>.</li>
+                </ol>
+              </div>
+
+              <p class="q-legend-inline">
+                <strong>Como ler o Raio-X da Tabela Q:</strong>
+                <span class="ql-pill ql-pos">Barra verde = Q &gt; 0 (bom retorno esperado)</span>
+                <span class="ql-pill ql-neg">Barra vermelha = Q &lt; 0 (risco/custo)</span>
+                <span class="ql-pill ql-gold">Barra dourada = ação escolhida agora</span>
+              </p>
+
+              <p class="tiny-note">
+                MBA em IA e Big Data (ICMC-USP) · Curso 05 — Redes Neurais e Deep Learning (Experimento 4).
+                Física, Editor de Níveis e Tabela Q rodam 100% em JavaScript no seu dispositivo.
+              </p>
+            </div>
+          </details>
+        </section>
+
+        <!-- Painel lateral direito estilo Windows 11 Dark Fluent -->
+        <aside class="card side-panel" aria-label="Painel de controle do Q-Learning">
+          <div class="panel-head">
+            <div>
+              <h2>Painel de Controle</h2>
+              <p id="panel-level-sub" class="panel-sub">Hiperparâmetros · Nível 1 · Clássico</p>
+            </div>
+          </div>
+
+          <div id="status-badge" class="status-badge ready">PRONTO PARA INICIAR</div>
+
+          <div class="btn-grid">
+            <button id="btn-start" class="btn btn-primary" type="button">Iniciar</button>
+            <button id="btn-demo" class="btn btn-success" type="button">Demo (ε=0)</button>
+            <button id="btn-skip" class="btn btn-secondary" type="button">+100 Épocas</button>
+            <button id="btn-reset" class="btn btn-danger" type="button">Resetar</button>
+          </div>
+
+          <div class="divider"></div>
+          <p class="section-label">HIPERPARÂMETROS (AJUSTÁVEIS AO VIVO)</p>
+
+          <div class="sliders">
+            <label class="slider-row" title="Peso da experiência nova frente ao valor antigo na equação de Bellman.">
+              <span class="slider-top">
+                <span>Taxa de aprendizado (α)</span>
+                <strong id="val-alpha">0.25</strong>
+              </span>
+              <input id="sl-alpha" type="range" min="0.01" max="1.00" step="0.01" value="0.25" />
+            </label>
+
+            <label class="slider-row" title="Quão longe no futuro o agente valoriza recompensas (ex.: a bandeira).">
+              <span class="slider-top">
+                <span>Desconto do futuro (γ)</span>
+                <strong id="val-gamma">0.95</strong>
+              </span>
+              <input id="sl-gamma" type="range" min="0.50" max="0.99" step="0.01" value="0.95" />
+            </label>
+
+            <label class="slider-row" title="Probabilidade inicial de escolher ações aleatórias (usada ao resetar/iniciar).">
+              <span class="slider-top">
+                <span>Exploração inicial (ε₀)</span>
+                <strong id="val-eps0">1.00</strong>
+              </span>
+              <input id="sl-eps0" type="range" min="0.10" max="1.00" step="0.05" value="1.00" />
+            </label>
+
+            <label class="slider-row" title="Fator que reduz ε ao final de cada época até o piso de 0.02.">
+              <span class="slider-top">
+                <span>Decaimento de ε</span>
+                <strong id="val-decay">0.985</strong>
+              </span>
+              <input id="sl-decay" type="range" min="0.950" max="0.999" step="0.001" value="0.985" />
+            </label>
+
+            <label class="slider-row" title="Quantidade total de épocas de treinamento antes de concluir.">
+              <span class="slider-top">
+                <span>Total de épocas</span>
+                <strong id="val-total">400</strong>
+              </span>
+              <input id="sl-total" type="range" min="50" max="2000" step="50" value="400" />
+            </label>
+
+            <label class="slider-row" title="Mostra o quadrado jogando ao vivo a cada N épocas (1 = todas).">
+              <span class="slider-top">
+                <span>Assistir a cada N ép.</span>
+                <strong id="val-watch">10</strong>
+              </span>
+              <input id="sl-watch" type="range" min="1" max="50" step="1" value="10" />
+            </label>
+
+            <label class="slider-row" title="Velocidade da animação ao vivo (30 = câmera lenta, 240 = turbo).">
+              <span class="slider-top">
+                <span>Velocidade visual (FPS)</span>
+                <strong id="val-fps">60</strong>
+              </span>
+              <input id="sl-fps" type="range" min="30" max="240" step="10" value="60" />
+            </label>
+          </div>
+
+          <div class="toggle-row" title="Dá recompensa densa de progresso (+0.15 × Δx) e bônus único ao superar cada perigo. Desligue para recompensa esparsa pura.">
+            <span>Reward Shaping (progresso)</span>
+            <label class="switch">
+              <input id="tg-shaping" type="checkbox" checked />
+              <span class="switch-track">
+                <span class="switch-thumb"></span>
+              </span>
+              <span id="val-shaping" class="switch-text on">ON</span>
+            </label>
+          </div>
+
+          <div class="toggle-row toggle-row-tight" title="Desenha sobre o chão e plataformas a melhor ação atual de cada faixa de x (verde = alto retorno, dourado = pulo).">
+            <span>Mostrar Política (Setas Q)</span>
+            <label class="switch">
+              <input id="tg-policy" type="checkbox" checked />
+              <span class="switch-track">
+                <span class="switch-thumb"></span>
+              </span>
+              <span id="val-policy" class="switch-text on">ON</span>
+            </label>
+          </div>
+
+          <div class="divider"></div>
+
+          <div class="metrics-grid">
+            <div class="metric">
+              <span>ÉPOCA</span>
+              <strong id="m-episode">0 / 400</strong>
+            </div>
+            <div class="metric">
+              <span>ε ATUAL</span>
+              <strong id="m-epsilon">1.000</strong>
+            </div>
+            <div class="metric">
+              <span>VITÓRIAS (20)</span>
+              <strong id="m-winrate">0%</strong>
+            </div>
+            <div class="metric">
+              <span>ESTADOS</span>
+              <strong id="m-states">0 / 120</strong>
+            </div>
+          </div>
+
+          <p class="shortcuts">Atalhos: <kbd>Espaço</kbd> Pausar · <kbd>D</kbd> Demo · <kbd>R</kbd> Reset</p>
+        </aside>
+      </main>
+    </div>
+
+    <script type="module" src="./app.js"></script>
+  </body>
+</html>
