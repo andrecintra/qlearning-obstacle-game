@@ -16,26 +16,19 @@ import {
   cloneLevelData,
   createEmptyLevel,
   createPresetLevel,
-} from "./engine.js";
+  rectsOverlap,
+} from "./engine.js?v=4";
 import {
-  MAX_DECISION_STEPS,
   ACTION_REPEAT,
+  MAX_DECISION_STEPS,
   N_STATES,
   QLearningAgent,
   createDefaultConfig,
+  createInitialClearedHazards,
   describeState,
   discretizeState,
-} from "./qlearning.js";
-import { GameCanvasRenderer, drawLearningChart } from "./renderer.js";
-
-function rectsOverlap(a, b) {
-  return (
-    a.x < b.x + b.width &&
-    a.x + a.width > b.x &&
-    a.y < b.y + b.height &&
-    a.y + a.height > b.y
-  );
-}
+} from "./qlearning.js?v=4";
+import { GameCanvasRenderer, drawLearningChart } from "./renderer.js?v=4";
 
 class QLearningWebApp {
   constructor() {
@@ -43,10 +36,11 @@ class QLearningWebApp {
     this.chartCanvas = document.getElementById("chart-canvas");
     this.renderer = new GameCanvasRenderer(this.gameCanvas);
 
-    // Nível ativo (serializável)
+    // Nível ativo (serializável) + engine headless reutilizável
     this.currentPresetId = "level1";
     this.currentLevel = createPresetLevel("level1");
     this.engine = new ObstacleGameEngine(this.currentLevel);
+    this.headlessEngine = new ObstacleGameEngine(this.currentLevel);
 
     this.config = createDefaultConfig();
     this.agent = new QLearningAgent(this.config);
@@ -55,6 +49,7 @@ class QLearningWebApp {
     this.appMode = "rl"; // "rl" | "human" | "editor"
     this.rlMode = "ready"; // "ready" | "training_fast" | "training_live" | "paused" | "demo" | "done"
     this.previousTrainingMode = null;
+    this._liveInterrupted = false;
     this.watchEvery = 10;
     this.visualFps = 60;
     this.showPolicyOverlay = true;
@@ -69,12 +64,13 @@ class QLearningWebApp {
     this.liveBlockReward = 0;
     this.liveEpReward = 0;
     this.liveStartState = 0;
+    this.liveBlockStartX = 0;
     this.liveAction = Action.IDLE;
     this.liveExplored = false;
     this.liveClearedHazards = new Set();
     this.liveTdSum = 0;
     this.liveTdCount = 0;
-    this.liveEndPauseFrames = 0;
+    this.liveEndPauseSec = 0;
 
     this.simAccumulator = 0;
     this.humanAccumulator = 0;
@@ -84,13 +80,24 @@ class QLearningWebApp {
     this.lastAction = Action.IDLE;
     this.lastExplored = false;
 
+    // Dirty flags e cache de dimensões do gráfico (evita reflow / DOM thrash a 60–144 FPS)
+    this._uiDirty = true;
+    this._chartDirty = true;
+    this._qBarsDirty = true;
+    this._lastEpisodeRendered = -1;
+    this._lastStateRendered = -1;
+    this._lastActionRendered = -1;
+    this.chartSize = { cssW: 480, cssH: 152 };
+
     // Teclado / touch (Modo Humano)
     this.keysDown = new Set();
     this.touchState = { left: false, right: false, jump: false };
 
     this._cacheElements();
     this._buildQBars();
+    this._setupChartObserver();
     this._bindEvents();
+    this._markDirty(true, true, true);
     this._syncUI();
 
     this.rafId = requestAnimationFrame((ts) => this._loop(ts));
@@ -190,6 +197,51 @@ class QLearningWebApp {
     });
   }
 
+  _setupChartObserver() {
+    const updateSize = (w, h) => {
+      const cssW = Math.max(240, Math.floor(w || 480));
+      const cssH = Math.max(120, Math.floor(h || 152));
+      if (cssW !== this.chartSize.cssW || cssH !== this.chartSize.cssH) {
+        this.chartSize = { cssW, cssH };
+        this._chartDirty = true;
+      }
+    };
+    const rect = this.chartCanvas.getBoundingClientRect();
+    updateSize(rect.width, rect.height);
+
+    if (typeof ResizeObserver !== "undefined") {
+      this._chartObserver = new ResizeObserver((entries) => {
+        for (const entry of entries) {
+          updateSize(entry.contentRect.width, entry.contentRect.height);
+        }
+      });
+      this._chartObserver.observe(this.chartCanvas.parentElement || this.chartCanvas);
+    } else {
+      window.addEventListener("resize", () => {
+        const r = this.chartCanvas.getBoundingClientRect();
+        updateSize(r.width, r.height);
+      });
+    }
+  }
+
+  _markDirty(ui = true, qBars = false, chart = false) {
+    if (ui) this._uiDirty = true;
+    if (qBars) this._qBarsDirty = true;
+    if (chart) this._chartDirty = true;
+  }
+
+  _syncHudStatsFromHeadless() {
+    this.engine.attempts = this.headlessEngine.attempts;
+    this.engine.wins = this.headlessEngine.wins;
+    this.engine.bestSteps = this.headlessEngine.bestSteps;
+  }
+
+  _syncHeadlessStatsFromEngine() {
+    this.headlessEngine.attempts = this.engine.attempts;
+    this.headlessEngine.wins = this.engine.wins;
+    this.headlessEngine.bestSteps = this.engine.bestSteps;
+  }
+
   _bindEvents() {
     this.tabRl.addEventListener("click", () => this.setAppMode("rl"));
     this.tabHuman.addEventListener("click", () => this.setAppMode("human"));
@@ -200,7 +252,9 @@ class QLearningWebApp {
       btn.addEventListener("click", () => {
         this.editorTool = btn.dataset.tool;
         for (const b of this.toolButtons) {
-          b.classList.toggle("active", b === btn);
+          const active = b === btn;
+          b.classList.toggle("active", active);
+          b.setAttribute("aria-pressed", String(active));
         }
       });
     }
@@ -247,7 +301,6 @@ class QLearningWebApp {
 
     this.gameCanvas.addEventListener("mousedown", (e) => {
       if (this.appMode !== "editor") return;
-      if (e.button === 2) return; // tratado em contextmenu
       if (e.button !== 0) return;
       const pos = this._canvasCoords(e);
       this.editorMouse = pos;
@@ -276,7 +329,7 @@ class QLearningWebApp {
       this.agent.config.epsilonStart = v;
       if (this.agent.episode === 0) this.agent.epsilon = v;
       this.valEps0.textContent = v.toFixed(2);
-      this._syncUI();
+      this._markDirty(true, false, false);
     });
     this.slDecay.addEventListener("input", () => {
       const v = parseFloat(this.slDecay.value);
@@ -287,7 +340,10 @@ class QLearningWebApp {
       const v = parseInt(this.slTotal.value, 10);
       this.agent.config.totalEpisodes = v;
       this.valTotal.textContent = `${v}`;
-      this._syncUI();
+      if (this.rlMode === "done" && v > this.agent.episode) {
+        this.rlMode = "paused";
+      }
+      this._markDirty(true, false, false);
     });
     this.slWatch.addEventListener("input", () => {
       const v = parseInt(this.slWatch.value, 10);
@@ -312,27 +368,37 @@ class QLearningWebApp {
       this.valPolicy.classList.toggle("on", checked);
     });
 
-    // Teclado
+    // Teclado (protegido contra conflitos com modificadores e foco em elementos interativos)
     window.addEventListener("keydown", (e) => {
-      if (["ArrowLeft", "ArrowRight", "ArrowUp", "Space"].includes(e.code)) {
-        const tag = e.target?.tagName;
-        if (tag !== "INPUT" && tag !== "BUTTON") {
-          e.preventDefault();
-        }
-      }
-      this.keysDown.add(e.code);
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      const tag = e.target?.tagName;
+      const isInteractive =
+        tag === "INPUT" ||
+        tag === "BUTTON" ||
+        tag === "SUMMARY" ||
+        tag === "A" ||
+        tag === "SELECT" ||
+        tag === "TEXTAREA";
 
       if (this.appMode === "human") {
-        if (e.code === "KeyR") {
+        if (["ArrowLeft", "ArrowRight", "ArrowUp", "Space"].includes(e.code) && !isInteractive) {
+          e.preventDefault();
+        }
+        this.keysDown.add(e.code);
+        if (e.code === "KeyR" && !isInteractive) {
           this.engine.reset(true);
+          this._markDirty(true, true, false);
         } else if (
           this.engine.status !== "playing" &&
-          (e.code === "Space" || e.code === "Enter")
+          (e.code === "Space" || e.code === "Enter") &&
+          !isInteractive
         ) {
           this.engine.reset(true);
+          this._markDirty(true, true, false);
         }
-      } else if (this.appMode === "rl") {
-        if (e.code === "Space" && e.target?.tagName !== "BUTTON") {
+      } else if (this.appMode === "rl" && !isInteractive) {
+        if (e.code === "Space") {
+          e.preventDefault();
           this.toggleStartPause();
         } else if (e.code === "KeyD") {
           this.startDemo();
@@ -374,10 +440,7 @@ class QLearningWebApp {
     bindHold("touch-jump", "jump");
     document.getElementById("touch-reset").addEventListener("click", () => {
       this.engine.reset(true);
-    });
-
-    window.addEventListener("resize", () => {
-      drawLearningChart(this.chartCanvas, this.agent.rewardHistory, this.agent.epsilonHistory);
+      this._markDirty(true, true, false);
     });
   }
 
@@ -393,7 +456,9 @@ class QLearningWebApp {
 
   _highlightPresetButton(presetId) {
     for (const btn of this.presetButtons) {
-      btn.classList.toggle("active", btn.dataset.preset === presetId);
+      const active = btn.dataset.preset === presetId;
+      btn.classList.toggle("active", active);
+      btn.setAttribute("aria-pressed", String(active));
     }
   }
 
@@ -406,10 +471,13 @@ class QLearningWebApp {
   _applyLevelChange(levelData) {
     this.currentLevel = cloneLevelData(levelData);
     this.engine.loadLevel(this.currentLevel, true);
+    this.headlessEngine.loadLevel(this.currentLevel, true);
     this.agent.resetTraining();
     this._currentStateReset();
     this.rlMode = "ready";
     this.previousTrainingMode = null;
+    this._liveInterrupted = true;
+    this._markDirty(true, true, true);
     this._syncUI();
   }
 
@@ -417,14 +485,22 @@ class QLearningWebApp {
     this.currentState = discretizeState(this.engine);
     this.lastAction = Action.IDLE;
     this.lastExplored = false;
-    this.liveClearedHazards = new Set();
+    this.liveClearedHazards = createInitialClearedHazards(this.engine);
+    this.liveFramesLeft = 0;
+    this.liveDecisionSteps = 0;
+    this.liveBlockReward = 0;
+    this.liveEpReward = 0;
+    this.liveTdSum = 0;
+    this.liveTdCount = 0;
+    this.liveEndPauseSec = 0;
   }
 
-  _findSupportY(xCenter, width, clickY) {
-    // Verifica se está perto/em cima de alguma plataforma
+  _findSupportY(xCenter, width, clickY, ignorePlatformIndex = -1) {
     const left = xCenter - width / 2;
     const right = xCenter + width / 2;
-    for (const plat of this.currentLevel.platforms) {
+    for (let i = 0; i < this.currentLevel.platforms.length; i++) {
+      if (i === ignorePlatformIndex) continue;
+      const plat = this.currentLevel.platforms[i];
       if (right > plat.x + 8 && left < plat.x + plat.width - 8) {
         if (Math.abs(clickY - plat.y) <= 55) {
           return { y: plat.y, isPlatform: true };
@@ -434,9 +510,25 @@ class QLearningWebApp {
     return { y: GROUND_Y, isPlatform: false };
   }
 
+  _isSupportedByPlatform(item, plat) {
+    const bottom = item.y + item.height;
+    return (
+      Math.abs(bottom - plat.y) <= 4 &&
+      item.x + item.width > plat.x + 4 &&
+      item.x < plat.x + plat.width - 4
+    );
+  }
+
   _overlapsAnyPit(x, width) {
-    for (const pit of this.currentLevel.pits) {
+    for (const pit of this.engine.pits) {
       if (x < pit.x + pit.width && x + width > pit.x) return true;
+    }
+    return false;
+  }
+
+  _isContainedInPit(x, width) {
+    for (const pit of this.engine.pits) {
+      if (x >= pit.x && x + width <= pit.x + pit.width) return true;
     }
     return false;
   }
@@ -454,17 +546,40 @@ class QLearningWebApp {
       const size = ITEM_SIZES.pit;
       const x = Math.max(0, Math.min(WIDTH - size.width, Math.round((mx - size.width / 2) / 10) * 10));
       const rect = { x, y: GROUND_Y, width: size.width, height: size.height };
-      const hitsStart = x < startRect.x + startRect.width + 10 && x + size.width > startRect.x - 10;
-      const hitsFlag = x < flagRect.x + flagRect.width + 10 && x + size.width > flagRect.x - 10;
-      return { ...rect, kind: "pit", valid: !hitsStart && !hitsFlag };
+      const hitsStart =
+        startRect.y + startRect.height >= GROUND_Y - 4 &&
+        x < startRect.x + startRect.width + 10 &&
+        x + size.width > startRect.x - 10;
+      const hitsFlag =
+        flagRect.y + flagRect.height >= GROUND_Y - 4 &&
+        x < flagRect.x + flagRect.width + 10 &&
+        x + size.width > flagRect.x - 10;
+      const duplicate = this._isContainedInPit(x, size.width);
+      const hitsGroundHazard =
+        this.currentLevel.obstacles.some(
+          (o) => o.y + o.height >= GROUND_Y - 4 && x < o.x + o.width && x + size.width > o.x
+        ) ||
+        this.currentLevel.traps.some(
+          (t) => t.y + t.height >= GROUND_Y - 4 && x < t.x + t.width && x + size.width > t.x
+        );
+      return {
+        ...rect,
+        kind: "pit",
+        valid: !hitsStart && !hitsFlag && !duplicate && !hitsGroundHazard,
+      };
     }
 
     if (this.editorTool === "platform") {
       const size = ITEM_SIZES.platform;
       const x = Math.max(10, Math.min(WIDTH - size.width - 10, Math.round((mx - size.width / 2) / 10) * 10));
-      const y = Math.max(180, Math.min(315, Math.round((my - size.height / 2) / 15) * 15));
+      const y = Math.max(245, Math.min(315, Math.round((my - size.height / 2) / 15) * 15));
       const rect = { x, y, width: size.width, height: size.height };
-      const blocked = this.currentLevel.obstacles.some((o) => rectsOverlap(rect, o));
+      const blocked =
+        rectsOverlap(rect, startRect) ||
+        rectsOverlap(rect, flagRect) ||
+        this.currentLevel.obstacles.some((o) => rectsOverlap(rect, o)) ||
+        this.currentLevel.traps.some((t) => rectsOverlap(rect, t)) ||
+        this.currentLevel.platforms.some((pl) => rectsOverlap(rect, pl));
       return { ...rect, kind: "platform", valid: !blocked };
     }
 
@@ -491,7 +606,11 @@ class QLearningWebApp {
       const y = sup.y - size.height;
       const rect = { x, y, width: size.width, height: size.height };
       const inPit = !sup.isPlatform && this._overlapsAnyPit(x, size.width);
-      const blocked = inPit || rectsOverlap(rect, startRect);
+      const blocked =
+        inPit ||
+        rectsOverlap(rect, startRect) ||
+        this.currentLevel.obstacles.some((o) => rectsOverlap(rect, o)) ||
+        this.currentLevel.traps.some((t) => rectsOverlap(rect, t));
       return { ...rect, kind: "flag", valid: !blocked };
     }
 
@@ -513,7 +632,6 @@ class QLearningWebApp {
   }
 
   _findErasableAt(mx, my) {
-    // Prioriza itens menores / em cima
     for (let i = this.currentLevel.traps.length - 1; i >= 0; i--) {
       const t = this.currentLevel.traps[i];
       if (mx >= t.x - 4 && mx <= t.x + t.width + 4 && my >= t.y - 4 && my <= t.y + t.height + 4) {
@@ -544,6 +662,36 @@ class QLearningWebApp {
   _eraseAt(mx, my) {
     const target = this._findErasableAt(mx, my);
     if (!target) return false;
+
+    if (target.list === "platforms") {
+      const plat = this.currentLevel.platforms[target.index];
+      // Remove perigos apoiados na plataforma apagada e recoloca início/bandeira no solo
+      this.currentLevel.obstacles = this.currentLevel.obstacles.filter(
+        (o) => !this._isSupportedByPlatform(o, plat)
+      );
+      this.currentLevel.traps = this.currentLevel.traps.filter(
+        (t) => !this._isSupportedByPlatform(t, plat)
+      );
+      const startBox = {
+        x: this.currentLevel.startX,
+        y: this.currentLevel.startY,
+        width: PLAYER_SIZE,
+        height: PLAYER_SIZE,
+      };
+      if (this._isSupportedByPlatform(startBox, plat)) {
+        this.currentLevel.startY = GROUND_Y - PLAYER_SIZE;
+        if (this._overlapsAnyPit(this.currentLevel.startX, PLAYER_SIZE)) {
+          this.currentLevel.startX = 70;
+        }
+      }
+      if (this._isSupportedByPlatform(this.currentLevel.flag, plat)) {
+        this.currentLevel.flag.y = GROUND_Y - this.currentLevel.flag.height;
+        if (this._overlapsAnyPit(this.currentLevel.flag.x, this.currentLevel.flag.width)) {
+          this.currentLevel.flag.x = 780;
+        }
+      }
+    }
+
     this.currentLevel[target.list].splice(target.index, 1);
     this.currentLevel.name = "Nível Customizado";
     this.currentPresetId = null;
@@ -602,6 +750,17 @@ class QLearningWebApp {
     this._applyLevelChange(this.currentLevel);
   }
 
+  _ensureTotalEpisodesCovers(target) {
+    if (target > this.agent.config.totalEpisodes) {
+      this.agent.config.totalEpisodes = target;
+      if (target > parseInt(this.slTotal.max, 10)) {
+        this.slTotal.max = `${target}`;
+      }
+      this.slTotal.value = `${target}`;
+      this.valTotal.textContent = `${target}`;
+    }
+  }
+
   setAppMode(mode) {
     this.appMode = mode;
     const isRl = mode === "rl";
@@ -624,12 +783,15 @@ class QLearningWebApp {
         this.previousTrainingMode = this.rlMode;
         this.rlMode = "paused";
       }
+      this._liveInterrupted = true;
       this.engine.loadLevel(this.currentLevel, true);
       this.currentState = discretizeState(this.engine);
     } else {
       this.engine.loadLevel(this.currentLevel, false);
+      this._syncHudStatsFromHeadless();
       this.currentState = discretizeState(this.engine);
     }
+    this._markDirty(true, true, false);
     this._syncUI();
   }
 
@@ -639,18 +801,20 @@ class QLearningWebApp {
 
   _beginLiveEpisode(demo = false) {
     this.engine.reset(!demo);
+    this._syncHeadlessStatsFromEngine();
     this.liveFramesLeft = 0;
     this.liveDecisionSteps = 0;
     this.liveBlockReward = 0;
     this.liveEpReward = 0;
-    this.liveClearedHazards = new Set();
+    this.liveClearedHazards = createInitialClearedHazards(this.engine);
     this.liveTdSum = 0;
     this.liveTdCount = 0;
-    this.liveEndPauseFrames = 0;
+    this.liveEndPauseSec = 0;
     this.simAccumulator = 0;
+    this._liveInterrupted = false;
     this.currentState = discretizeState(this.engine);
     this.rlMode = demo ? "demo" : "training_live";
-    this._syncUI();
+    this._markDirty(true, true, false);
   }
 
   toggleStartPause() {
@@ -663,26 +827,24 @@ class QLearningWebApp {
       this.previousTrainingMode = null;
       this.rlMode = "paused";
     } else if (this.rlMode === "paused") {
-      if (this.previousTrainingMode === "training_live" || this.previousTrainingMode === "training_fast") {
-        this.rlMode = this.previousTrainingMode;
-      } else if (this.agent.episode < this.agent.config.totalEpisodes) {
+      if (this.agent.episode >= this.agent.config.totalEpisodes) {
+        this.rlMode = "done";
+      } else if (this._liveInterrupted || this.previousTrainingMode !== "training_live") {
         const nextEp = this.agent.episode + 1;
         if (this._shouldWatchEpisode(nextEp)) this._beginLiveEpisode(false);
         else this.rlMode = "training_fast";
       } else {
-        this.rlMode = "done";
+        this.rlMode = "training_live";
       }
     } else {
       if (this.agent.episode >= this.agent.config.totalEpisodes) {
-        const extended = Math.min(2000, this.agent.episode + 100);
-        this.agent.config.totalEpisodes = extended;
-        this.slTotal.value = `${extended}`;
-        this.valTotal.textContent = `${extended}`;
+        this._ensureTotalEpisodesCovers(this.agent.episode + 100);
       }
       const nextEp = this.agent.episode + 1;
       if (this._shouldWatchEpisode(nextEp)) this._beginLiveEpisode(false);
       else this.rlMode = "training_fast";
     }
+    this._markDirty(true, false, false);
     this._syncUI();
   }
 
@@ -690,31 +852,40 @@ class QLearningWebApp {
     if (this.appMode !== "rl") this.setAppMode("rl");
     this.previousTrainingMode = null;
     this._beginLiveEpisode(true);
+    this._syncUI();
   }
 
   skipEpisodes(count = 100) {
     if (this.appMode !== "rl") this.setAppMode("rl");
-    const headlessEngine = new ObstacleGameEngine(this.currentLevel);
     for (let i = 0; i < count; i++) {
-      this.agent.runHeadlessEpisode(headlessEngine, false);
+      this.agent.runHeadlessEpisode(this.headlessEngine, false);
     }
+    this._syncHudStatsFromHeadless();
+    this._ensureTotalEpisodesCovers(this.agent.episode);
     this.engine.reset(false);
+    this._liveInterrupted = true;
     this.currentState = discretizeState(this.engine);
     if (
       this.agent.episode >= this.agent.config.totalEpisodes &&
       (this.rlMode === "ready" || this.rlMode === "training_fast" || this.rlMode === "training_live")
     ) {
       this.rlMode = "done";
+    } else if (this.rlMode === "training_live") {
+      this._beginLiveEpisode(false);
     }
+    this._markDirty(true, true, true);
     this._syncUI();
   }
 
   resetTraining() {
     this.agent.resetTraining();
     this.engine.loadLevel(this.currentLevel, true);
+    this.headlessEngine.loadLevel(this.currentLevel, true);
     this._currentStateReset();
     this.previousTrainingMode = null;
+    this._liveInterrupted = true;
     this.rlMode = "ready";
+    this._markDirty(true, true, true);
     this._syncUI();
   }
 
@@ -736,28 +907,9 @@ class QLearningWebApp {
   _stepLivePhysicsFrame() {
     const demo = this.rlMode === "demo";
 
-    if (this.liveEndPauseFrames > 0) {
-      this.liveEndPauseFrames -= 1;
-      if (this.liveEndPauseFrames === 0) {
-        if (demo) {
-          this._beginLiveEpisode(true);
-        } else if (this.agent.episode >= this.agent.config.totalEpisodes) {
-          this.rlMode = "done";
-          this._syncUI();
-        } else {
-          const nextEp = this.agent.episode + 1;
-          if (this._shouldWatchEpisode(nextEp)) this._beginLiveEpisode(false);
-          else {
-            this.rlMode = "training_fast";
-            this._syncUI();
-          }
-        }
-      }
-      return;
-    }
-
     if (this.liveFramesLeft === 0) {
       this.liveStartState = discretizeState(this.engine);
+      this.liveBlockStartX = this.engine.playerX;
       const choice = this.agent.chooseAction(this.liveStartState, demo);
       this.liveAction = choice.action;
       this.liveExplored = choice.explored;
@@ -766,6 +918,7 @@ class QLearningWebApp {
       this.lastAction = this.liveAction;
       this.lastExplored = this.liveExplored;
       this.currentState = this.liveStartState;
+      this._markDirty(true, true, false);
     }
 
     const oldX = this.engine.playerX;
@@ -784,9 +937,15 @@ class QLearningWebApp {
     this.liveFramesLeft -= 1;
 
     const nextState = discretizeState(this.engine);
-    this.currentState = nextState;
+    if (nextState !== this.currentState) {
+      this.currentState = nextState;
+      this._qBarsDirty = true;
+    }
 
     if (res.done || this.liveFramesLeft === 0) {
+      const pot = this.agent.applyDecisionPotential(this.engine, this.liveBlockStartX, res.done);
+      this.liveBlockReward += pot;
+      this.liveEpReward += pot;
       if (!demo) {
         const td = this.agent.update(
           this.liveStartState,
@@ -797,12 +956,14 @@ class QLearningWebApp {
         );
         this.liveTdSum += Math.abs(td);
         this.liveTdCount += 1;
+        this._qBarsDirty = true;
       }
       this.liveDecisionSteps += 1;
       this.liveFramesLeft = 0;
     }
 
     if (res.done || this.liveDecisionSteps >= MAX_DECISION_STEPS) {
+      this._syncHeadlessStatsFromEngine();
       if (!demo) {
         const won = this.engine.status === "won";
         const outcome = won
@@ -821,8 +982,9 @@ class QLearningWebApp {
           outcome,
           meanAbsTd
         );
+        this._markDirty(true, true, true);
       }
-      this.liveEndPauseFrames = demo ? 30 : 18;
+      this.liveEndPauseSec = demo ? 0.55 : 0.35;
     }
   }
 
@@ -843,13 +1005,17 @@ class QLearningWebApp {
             this.renderer.spawnEventParticles(this.engine, res.info.event);
           }
         }
-        this.currentState = discretizeState(this.engine);
+        const st = discretizeState(this.engine);
+        if (st !== this.currentState) {
+          this.currentState = st;
+          this._qBarsDirty = true;
+        }
       }
       return;
     }
 
     if (this.rlMode === "training_fast") {
-      const headlessEngine = new ObstacleGameEngine(this.currentLevel);
+      let ran = 0;
       for (let i = 0; i < 5; i++) {
         if (this.agent.episode >= this.agent.config.totalEpisodes) {
           this.rlMode = "done";
@@ -860,114 +1026,170 @@ class QLearningWebApp {
           this._beginLiveEpisode(false);
           break;
         }
-        this.agent.runHeadlessEpisode(headlessEngine, false);
+        this.agent.runHeadlessEpisode(this.headlessEngine, false);
+        ran += 1;
+      }
+      if (ran > 0) {
+        this._syncHudStatsFromHeadless();
+        this._markDirty(true, true, true);
+      } else {
+        this._uiDirty = true;
       }
     } else if (this.rlMode === "training_live" || this.rlMode === "demo") {
+      // Pausa entre episódios medida em segundos reais (independe do slider FPS)
+      if (this.liveEndPauseSec > 0) {
+        this.liveEndPauseSec = Math.max(0, this.liveEndPauseSec - dt);
+        if (this.liveEndPauseSec === 0) {
+          if (this.rlMode === "demo") {
+            this._beginLiveEpisode(true);
+          } else if (this.agent.episode >= this.agent.config.totalEpisodes) {
+            this.rlMode = "done";
+            this._markDirty(true, false, false);
+          } else {
+            const nextEp = this.agent.episode + 1;
+            if (this._shouldWatchEpisode(nextEp)) {
+              this._beginLiveEpisode(false);
+            } else {
+              this.rlMode = "training_fast";
+              this._markDirty(true, false, false);
+            }
+          }
+        }
+        return;
+      }
+
       this.simAccumulator += dt * this.visualFps;
       const steps = Math.min(8, Math.floor(this.simAccumulator));
       if (steps > 0) {
         this.simAccumulator -= steps;
         for (let i = 0; i < steps; i++) {
           this._stepLivePhysicsFrame();
-          if (this.rlMode !== "training_live" && this.rlMode !== "demo") break;
+          if (this.liveEndPauseSec > 0 || (this.rlMode !== "training_live" && this.rlMode !== "demo")) {
+            break;
+          }
         }
       }
     }
   }
 
   _syncUI() {
-    this.panelLevelSub.textContent = `Hiperparâmetros · ${this.currentLevel.name}`;
+    if (this._uiDirty) {
+      this._uiDirty = false;
+      this.panelLevelSub.textContent = `Hiperparâmetros · ${this.currentLevel.name}`;
 
-    if (this.appMode === "editor") {
-      this.statusBadge.textContent = "MODO EDITOR DE NÍVEIS";
-      this.statusBadge.className = "status-badge editing";
-    } else {
-      const badgeMap = {
-        ready: ["PRONTO PARA INICIAR", "ready"],
-        training_fast: [`TREINANDO RÁPIDO · EP ${this.agent.episode + 1}`, "fast"],
-        training_live: [`ASSISTINDO ÉPOCA ${this.agent.episode + 1}`, "live"],
-        demo: ["DEMO · POLÍTICA ÓTIMA (ε=0)", "demo"],
-        paused: ["PAUSADO", "paused"],
-        done: ["TREINO CONCLUÍDO", "done"],
-      };
-      const [badgeText, badgeCls] = badgeMap[this.rlMode] || badgeMap.ready;
-      this.statusBadge.textContent = badgeText;
-      this.statusBadge.className = `status-badge ${badgeCls}`;
-    }
-
-    const isActive =
-      this.appMode === "rl" &&
-      (this.rlMode === "training_fast" ||
-        this.rlMode === "training_live" ||
-        this.rlMode === "demo");
-    this.btnStart.textContent = isActive ? "Pausar" : "Iniciar";
-    this.btnStart.classList.toggle("paused-action", isActive);
-
-    const wr = this.agent.recentWinRate(20);
-    const statesCount = this.agent.learnedStatesCount();
-    const bestStr = this.agent.bestWinSteps !== null ? `${this.agent.bestWinSteps}f` : "—";
-
-    this.mEpisode.textContent = `${this.agent.episode} / ${this.agent.config.totalEpisodes}`;
-    this.mEpsilon.textContent = this.agent.epsilon.toFixed(3);
-    this.mWinrate.textContent = `${wr.toFixed(0)}%`;
-    this.mStates.textContent = `${statesCount} / ${N_STATES}`;
-    this.chartMeta.textContent = `Vitórias (últ. 20): ${wr.toFixed(0)}% · Recorde: ${bestStr}`;
-
-    this.qStateLabel.textContent = `Estado #${this.currentState}: ${describeState(this.currentState)}`;
-    const row = this.agent.getQRow(this.currentState);
-    let maxAbs = 10;
-    for (let i = 0; i < row.length; i++) {
-      if (Math.abs(row[i]) > maxAbs) maxAbs = Math.abs(row[i]);
-    }
-    const highlightChoice = this.appMode === "rl" && (this.rlMode === "training_live" || this.rlMode === "demo");
-    for (let i = 0; i < row.length; i++) {
-      const val = row[i];
-      const el = this.qBarEls[i];
-      const isChosen = highlightChoice && i === this.lastAction;
-      el.row.classList.toggle("chosen", isChosen);
-
-      const pct = Math.min(50, (Math.abs(val) / maxAbs) * 50);
-      if (val >= 0) {
-        el.fill.className = "qbar-fill pos";
-        el.fill.style.left = "50%";
-        el.fill.style.width = `${pct.toFixed(2)}%`;
+      if (this.appMode === "editor") {
+        this.statusBadge.textContent = "MODO EDITOR DE NÍVEIS";
+        this.statusBadge.className = "status-badge editing";
+      } else if (this.appMode === "human") {
+        this.statusBadge.textContent = "MODO JOGAR (HUMANO)";
+        this.statusBadge.className = "status-badge fast";
       } else {
-        el.fill.className = "qbar-fill neg";
-        el.fill.style.left = `${(50 - pct).toFixed(2)}%`;
-        el.fill.style.width = `${pct.toFixed(2)}%`;
+        const badgeMap = {
+          ready: ["PRONTO PARA INICIAR", "ready"],
+          training_fast: [`TREINANDO RÁPIDO · EP ${this.agent.episode + 1}`, "fast"],
+          training_live: [`ASSISTINDO ÉPOCA ${this.agent.episode + 1}`, "live"],
+          demo: ["DEMO · POLÍTICA ÓTIMA (ε=0)", "demo"],
+          paused: ["PAUSADO", "paused"],
+          done: ["TREINO CONCLUÍDO", "done"],
+        };
+        const [badgeText, badgeCls] = badgeMap[this.rlMode] || badgeMap.ready;
+        this.statusBadge.textContent = badgeText;
+        this.statusBadge.className = `status-badge ${badgeCls}`;
       }
-      el.val.textContent = `${val >= 0 ? "+" : ""}${val.toFixed(1)}`;
+
+      const isActive =
+        this.appMode === "rl" &&
+        (this.rlMode === "training_fast" ||
+          this.rlMode === "training_live" ||
+          this.rlMode === "demo");
+      this.btnStart.textContent = isActive ? "Pausar" : "Iniciar";
+      this.btnStart.classList.toggle("paused-action", isActive);
+
+      const wr = this.agent.recentWinRate(20);
+      const statesCount = this.agent.learnedStatesCount();
+      const bestStr = this.agent.bestWinSteps !== null ? `${this.agent.bestWinSteps}f` : "—";
+
+      this.mEpisode.textContent = `${this.agent.episode} / ${this.agent.config.totalEpisodes}`;
+      this.mEpsilon.textContent = this.agent.epsilon.toFixed(3);
+      this.mWinrate.textContent = `${wr.toFixed(0)}%`;
+      this.mStates.textContent = `${statesCount} / ${N_STATES}`;
+      this.chartMeta.textContent = `Vitórias (últ. 20): ${wr.toFixed(0)}% · Recorde: ${bestStr}`;
+
+      const out = this.agent.recentOutcomes(30);
+      this.segWin.style.width = `${out.win.toFixed(1)}%`;
+      this.segHit.style.width = `${out.hit.toFixed(1)}%`;
+      this.segFall.style.width = `${out.fall.toFixed(1)}%`;
+      this.segTimeout.style.width = `${out.timeout.toFixed(1)}%`;
+      this.outWin.textContent = `${out.win.toFixed(0)}%`;
+      this.outHit.textContent = `${out.hit.toFixed(0)}%`;
+      this.outFall.textContent = `${out.fall.toFixed(0)}%`;
+      this.outTimeout.textContent = `${out.timeout.toFixed(0)}%`;
+      this.diagMeta.textContent =
+        out.total > 0 ? `Base: últimas ${out.total} épocas` : "Aguardando épocas...";
+
+      const tdErr = this.agent.recentMeanTdError(20);
+      this.mTdError.textContent = tdErr !== null ? tdErr.toFixed(2) : "—";
+      const avgWinSteps = this.agent.recentAvgWinSteps(20);
+      this.mAvgWinSteps.textContent = avgWinSteps !== null ? `${avgWinSteps.toFixed(0)}f` : "—";
+      this.mBestSteps.textContent =
+        this.agent.bestWinSteps !== null ? `${this.agent.bestWinSteps}f` : "—";
     }
 
-    if (this.rlMode === "ready") {
-      this.qLastHint.textContent = `Estados aprendidos: ${statesCount} / ${N_STATES}`;
-    } else if (this.lastExplored) {
-      this.qLastHint.textContent = "Última decisão: EXPLORAÇÃO (aleatória)";
-    } else {
-      this.qLastHint.textContent = "Última decisão: EXPLOITAÇÃO (melhor Q)";
+    if (
+      this._qBarsDirty ||
+      this._lastStateRendered !== this.currentState ||
+      this._lastActionRendered !== this.lastAction
+    ) {
+      this._qBarsDirty = false;
+      this._lastStateRendered = this.currentState;
+      this._lastActionRendered = this.lastAction;
+
+      this.qStateLabel.textContent = `Estado #${this.currentState}: ${describeState(this.currentState)}`;
+      const row = this.agent.getQRow(this.currentState);
+      let maxAbs = 10;
+      for (let i = 0; i < row.length; i++) {
+        if (Math.abs(row[i]) > maxAbs) maxAbs = Math.abs(row[i]);
+      }
+      const highlightChoice =
+        this.appMode === "rl" && (this.rlMode === "training_live" || this.rlMode === "demo");
+      for (let i = 0; i < row.length; i++) {
+        const val = row[i];
+        const el = this.qBarEls[i];
+        const isChosen = highlightChoice && i === this.lastAction;
+        el.row.classList.toggle("chosen", isChosen);
+
+        const pct = Math.min(50, (Math.abs(val) / maxAbs) * 50);
+        if (val >= 0) {
+          el.fill.className = "qbar-fill pos";
+          el.fill.style.left = "50%";
+          el.fill.style.width = `${pct.toFixed(2)}%`;
+        } else {
+          el.fill.className = "qbar-fill neg";
+          el.fill.style.left = `${(50 - pct).toFixed(2)}%`;
+          el.fill.style.width = `${pct.toFixed(2)}%`;
+        }
+        el.val.textContent = `${val >= 0 ? "+" : ""}${val.toFixed(1)}`;
+      }
+
+      if (this.rlMode === "ready") {
+        this.qLastHint.textContent = `Estados aprendidos: ${this.agent.learnedStatesCount()} / ${N_STATES}`;
+      } else if (this.lastExplored) {
+        this.qLastHint.textContent = "Última decisão: EXPLORAÇÃO (aleatória)";
+      } else {
+        this.qLastHint.textContent = "Última decisão: EXPLOITAÇÃO (melhor Q)";
+      }
     }
 
-    // Diagnóstico avançado (Desfechos + Erro TD + Eficiência)
-    const out = this.agent.recentOutcomes(30);
-    this.segWin.style.width = `${out.win.toFixed(1)}%`;
-    this.segHit.style.width = `${out.hit.toFixed(1)}%`;
-    this.segFall.style.width = `${out.fall.toFixed(1)}%`;
-    this.segTimeout.style.width = `${out.timeout.toFixed(1)}%`;
-    this.outWin.textContent = `${out.win.toFixed(0)}%`;
-    this.outHit.textContent = `${out.hit.toFixed(0)}%`;
-    this.outFall.textContent = `${out.fall.toFixed(0)}%`;
-    this.outTimeout.textContent = `${out.timeout.toFixed(0)}%`;
-    this.diagMeta.textContent =
-      out.total > 0 ? `Base: últimas ${out.total} épocas` : "Aguardando épocas...";
-
-    const tdErr = this.agent.recentMeanTdError(20);
-    this.mTdError.textContent = tdErr !== null ? tdErr.toFixed(2) : "—";
-    const avgWinSteps = this.agent.recentAvgWinSteps(20);
-    this.mAvgWinSteps.textContent = avgWinSteps !== null ? `${avgWinSteps.toFixed(0)}f` : "—";
-    this.mBestSteps.textContent =
-      this.agent.bestWinSteps !== null ? `${this.agent.bestWinSteps}f` : "—";
-
-    drawLearningChart(this.chartCanvas, this.agent.rewardHistory, this.agent.epsilonHistory);
+    if (this._chartDirty || this._lastEpisodeRendered !== this.agent.episode) {
+      this._chartDirty = false;
+      this._lastEpisodeRendered = this.agent.episode;
+      drawLearningChart(
+        this.chartCanvas,
+        this.agent.rewardHistory,
+        this.agent.epsilonHistory,
+        this.chartSize
+      );
+    }
   }
 
   _loop(timestamp) {
@@ -1006,6 +1228,7 @@ class QLearningWebApp {
       isHuman: this.appMode === "human",
       editorState,
       policyAgent: this.appMode === "rl" && this.showPolicyOverlay ? this.agent : null,
+      dt,
     });
     this._syncUI();
 

@@ -5,7 +5,7 @@
   --surface-dark: #0f172a;
   --text-primary: #f1f5f9;
   --text-muted: #94a3b8;
-  --text-dim: #64748b;
+  --text-dim: #94a3b8;
 
   --blue: #3898ff;
   --blue-hover: #56acff;
@@ -182,6 +182,7 @@ body {
   border: 1px solid var(--card-border);
   border-radius: var(--radius);
   padding: 14px;
+  min-width: 0;
 }
 
 .arena-card {
@@ -238,6 +239,8 @@ body {
   border-radius: 8px;
   cursor: pointer;
   user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
   touch-action: manipulation;
 }
 
@@ -354,7 +357,7 @@ kbd {
 
 .analytics-grid {
   display: grid;
-  grid-template-columns: 1.45fr 1fr;
+  grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr);
   gap: 14px;
 }
 
@@ -433,7 +436,7 @@ kbd {
 
 .diag-grid {
   display: grid;
-  grid-template-columns: 1.2fr 1fr;
+  grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr);
   gap: 14px;
   align-items: center;
 }
@@ -912,6 +915,7 @@ kbd {
 
 .btn-primary {
   background: var(--blue);
+  color: #0f172a;
 }
 
 .btn-primary:hover {
@@ -1019,6 +1023,19 @@ input[type="range"]::-moz-range-thumb {
   background: #f8fafc;
   border: 3px solid var(--blue);
   box-shadow: 0 1px 4px rgba(0, 0, 0, 0.45);
+}
+
+input[type="range"]:focus-visible,
+.btn:focus-visible,
+.mode-btn:focus-visible,
+.tool-btn:focus-visible,
+.preset-btn:focus-visible,
+.author-chip:focus-visible,
+.linkedin-btn:focus-visible,
+.touch-btn:focus-visible,
+.switch input:focus-visible + .switch-track {
+  outline: 2px solid #7dd3fc;
+  outline-offset: 2px;
 }
 
 .toggle-row {

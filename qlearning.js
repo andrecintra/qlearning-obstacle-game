@@ -1,9 +1,9 @@
 /**
  * Agente tabular de Q-Learning 100% em JavaScript (roda no navegador sem servidor).
- * Generalizado para múltiplos perigos, buracos e plataformas elevadas.
+ * Generalizado para múltiplos perigos, buracos, plataformas elevadas e bandeira em qualquer direção.
  */
 
-import { ACTION_NAMES, GROUND_Y, PLAYER_SIZE } from "./engine.js";
+import { ACTION_NAMES, GROUND_Y, PLAYER_SIZE } from "./engine.js?v=4";
 
 export const ACTION_REPEAT = 6;
 export const MAX_DECISION_STEPS = 60;
@@ -14,7 +14,6 @@ export const N_STATES = N_X_BINS * N_AIR_STATES; // 120 estados
 export const N_ACTIONS = ACTION_NAMES.length;   // 6 ações
 export const SHAPING_WEIGHT = 0.15;
 export const CLEAR_HAZARD_BONUS = 25.0;
-export const CLEAR_OBSTACLE_BONUS = CLEAR_HAZARD_BONUS;
 
 export function createDefaultConfig() {
   return {
@@ -42,7 +41,8 @@ export function mulberry32(seed) {
 }
 
 export function discretizeState(engine) {
-  const xBin = Math.min(N_X_BINS - 1, Math.max(0, Math.floor(engine.playerX / X_BIN_SIZE)));
+  const px = Number.isFinite(engine.playerX) ? engine.playerX : 0;
+  const xBin = Math.min(N_X_BINS - 1, Math.max(0, Math.floor(px / X_BIN_SIZE)));
   let airState = 0;
   if (engine.onGround) {
     airState = engine.playerY < GROUND_Y - PLAYER_SIZE - 5 ? 1 : 0;
@@ -59,6 +59,20 @@ export function describeState(stateIdx) {
   const xStart = xBin * X_BIN_SIZE;
   const xEnd = xStart + X_BIN_SIZE - 1;
   return `x:[${xStart}–${xEnd}] · ${airLabel}`;
+}
+
+/** Cria o conjunto inicial de perigos já ultrapassados antes do startX. */
+export function createInitialClearedHazards(engine) {
+  const cleared = new Set();
+  const goingRight = engine.flag.x >= engine.startX;
+  for (const h of engine.getHazards()) {
+    if (goingRight && h.right <= engine.startX) {
+      cleared.add(h.id);
+    } else if (!goingRight && h.x >= engine.startX + engine.playerSize) {
+      cleared.add(h.id);
+    }
+  }
+  return cleared;
 }
 
 export class QLearningAgent {
@@ -138,7 +152,6 @@ export class QLearningAgent {
       return { action: bestIdx, explored: false };
     }
 
-    // Desempate aleatório (evita viés para IDLE quando todos Q=0)
     const maxVal = this.maxQ(stateIdx);
     const best = [];
     for (let i = 0; i < N_ACTIONS; i++) {
@@ -162,22 +175,43 @@ export class QLearningAgent {
     this.epsilon = Math.max(this.config.epsilonMin, this.epsilon * this.config.epsilonDecay);
   }
 
-  applyShaping(engine, oldX, rawReward, done, clearedHazards) {
+  /**
+   * Aplica apenas o bônus único por perigo superado durante um frame físico.
+   * O potencial descontado (Ng, Harada & Russell, 1999) é aplicado UMA única vez
+   * ao final do bloco de decisão em ``applyDecisionPotential``.
+   */
+  applyShaping(engine, _oldX, rawReward, done, clearedHazards) {
     let stepReward = rawReward;
-    if (this.config.useShaping) {
-      if (!done) {
-        stepReward += SHAPING_WEIGHT * (engine.playerX - oldX);
-      }
-      if (clearedHazards && !done) {
-        for (const h of engine.getHazards()) {
-          if (!clearedHazards.has(h.id) && engine.playerX > h.right) {
-            clearedHazards.add(h.id);
-            stepReward += CLEAR_HAZARD_BONUS;
-          }
+    if (this.config.useShaping && clearedHazards && !done) {
+      const goingRight = engine.flag.x >= engine.startX;
+      for (const h of engine.getHazards()) {
+        if (clearedHazards.has(h.id)) continue;
+        const passed = goingRight
+          ? engine.playerX > h.right
+          : engine.playerX + engine.playerSize < h.x;
+        if (passed) {
+          clearedHazards.add(h.id);
+          stepReward += CLEAR_HAZARD_BONUS;
         }
       }
     }
     return stepReward;
+  }
+
+  /**
+   * Potential-Based Reward Shaping exato (Ng, Harada & Russell, 1999):
+   *   F(s, s') = SHAPING_WEIGHT * (gamma * Phi(s') - Phi(s))
+   * Aplicado UMA vez por passo de decisão (bloco ACTION_REPEAT), com
+   * Phi(x) >= 0 crescendo na direção da bandeira — garante invariância
+   * de política e retorno de ciclo <= 0 para qualquer gamma in [0, 1].
+   */
+  applyDecisionPotential(engine, startXOfBlock, done) {
+    if (!this.config.useShaping || done) return 0.0;
+    const goingRight = engine.flag.x >= engine.startX;
+    const sign = goingRight ? 1 : -1;
+    const phiOld = Math.max(0, (startXOfBlock - engine.startX) * sign);
+    const phiNew = Math.max(0, (engine.playerX - engine.startX) * sign);
+    return SHAPING_WEIGHT * (this.config.gamma * phiNew - phiOld);
   }
 
   stepEnvDecision(engine, action, stateFlags = null) {
@@ -185,6 +219,7 @@ export class QLearningAgent {
     let done = false;
     const events = [];
     const clearedHazards = stateFlags ? stateFlags.clearedHazards : null;
+    const blockStartX = engine.playerX;
 
     for (let i = 0; i < ACTION_REPEAT; i++) {
       const oldX = engine.playerX;
@@ -195,6 +230,7 @@ export class QLearningAgent {
       if (done) break;
     }
 
+    totalReward += this.applyDecisionPotential(engine, blockStartX, done);
     return { totalReward, done, events };
   }
 
@@ -231,7 +267,7 @@ export class QLearningAgent {
     let done = false;
     let tdSum = 0;
     let tdCount = 0;
-    const stateFlags = { clearedHazards: new Set() };
+    const stateFlags = { clearedHazards: createInitialClearedHazards(engine) };
 
     for (let i = 0; i < MAX_DECISION_STEPS; i++) {
       const s = discretizeState(engine);

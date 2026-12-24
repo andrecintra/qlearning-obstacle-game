@@ -13,7 +13,7 @@
       type="image/svg+xml"
       href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230f172a'/%3E%3Crect x='6' y='12' width='12' height='12' rx='3' fill='%2338bdf8' stroke='%23bae6fd' stroke-width='1.5'/%3E%3Ccircle cx='10.5' cy='17' r='1.5' fill='%23fff'/%3E%3Ccircle cx='14.5' cy='17' r='1.5' fill='%23fff'/%3E%3Crect x='22' y='8' width='2' height='16' fill='%23e2e8f0'/%3E%3Cpath d='M24 9l6 3-6 3z' fill='%2322c55e'/%3E%3C/svg%3E"
     />
-    <link rel="stylesheet" href="./style.css?v=3" />
+    <link rel="stylesheet" href="./style.css?v=4" />
   </head>
   <body>
     <div class="app-shell">
@@ -78,23 +78,23 @@
               <div class="editor-row">
                 <span class="editor-label">Ferramentas:</span>
                 <div class="tool-group" role="group" aria-label="Ferramentas do editor">
-                  <button class="tool-btn active" data-tool="obstacle" type="button">🚧 Obstáculo</button>
-                  <button class="tool-btn" data-tool="trap" type="button">⚡ Espinhos</button>
-                  <button class="tool-btn" data-tool="pit" type="button">🕳️ Buraco</button>
-                  <button class="tool-btn" data-tool="platform" type="button">🧱 Plataforma</button>
-                  <button class="tool-btn" data-tool="flag" type="button">🚩 Bandeira</button>
-                  <button class="tool-btn" data-tool="start" type="button">🟦 Início</button>
-                  <button class="tool-btn tool-eraser" data-tool="eraser" type="button">🧹 Borracha</button>
+                  <button class="tool-btn active" data-tool="obstacle" type="button" aria-pressed="true">🚧 Obstáculo</button>
+                  <button class="tool-btn" data-tool="trap" type="button" aria-pressed="false">⚡ Espinhos</button>
+                  <button class="tool-btn" data-tool="pit" type="button" aria-pressed="false">🕳️ Buraco</button>
+                  <button class="tool-btn" data-tool="platform" type="button" aria-pressed="false">🧱 Plataforma</button>
+                  <button class="tool-btn" data-tool="flag" type="button" aria-pressed="false">🚩 Bandeira</button>
+                  <button class="tool-btn" data-tool="start" type="button" aria-pressed="false">🟦 Início</button>
+                  <button class="tool-btn tool-eraser" data-tool="eraser" type="button" aria-pressed="false">🧹 Borracha</button>
                 </div>
               </div>
 
               <div class="editor-row editor-row-bottom">
                 <div class="preset-group" role="group" aria-label="Níveis prontos">
                   <span class="editor-label">Presets:</span>
-                  <button class="preset-btn active" data-preset="level1" type="button">Nível 1</button>
-                  <button class="preset-btn" data-preset="level2" type="button">Nível 2 (Abismo)</button>
-                  <button class="preset-btn" data-preset="level3" type="button">Nível 3 (Duplo)</button>
-                  <button class="preset-btn" data-preset="level4" type="button">Nível 4 (Plataforma)</button>
+                  <button class="preset-btn active" data-preset="level1" type="button" aria-pressed="true">Nível 1</button>
+                  <button class="preset-btn" data-preset="level2" type="button" aria-pressed="false">Nível 2 (Abismo)</button>
+                  <button class="preset-btn" data-preset="level3" type="button" aria-pressed="false">Nível 3 (Duplo)</button>
+                  <button class="preset-btn" data-preset="level4" type="button" aria-pressed="false">Nível 4 (Plataforma)</button>
                   <button id="btn-clear-level" class="preset-btn preset-clear" type="button">Limpar</button>
                 </div>
                 <div class="editor-actions">
@@ -409,9 +409,9 @@
           </div>
 
           <div class="toggle-row" title="Dá recompensa densa de progresso (+0.15 × Δx) e bônus único ao superar cada perigo. Desligue para recompensa esparsa pura.">
-            <span>Reward Shaping (progresso)</span>
+            <span id="lbl-shaping">Reward Shaping (progresso)</span>
             <label class="switch">
-              <input id="tg-shaping" type="checkbox" checked />
+              <input id="tg-shaping" type="checkbox" aria-labelledby="lbl-shaping" checked />
               <span class="switch-track">
                 <span class="switch-thumb"></span>
               </span>
@@ -420,9 +420,9 @@
           </div>
 
           <div class="toggle-row toggle-row-tight" title="Desenha sobre o chão e plataformas a melhor ação atual de cada faixa de x (verde = alto retorno, dourado = pulo).">
-            <span>Mostrar Política (Setas Q)</span>
+            <span id="lbl-policy">Mostrar Política (Setas Q)</span>
             <label class="switch">
-              <input id="tg-policy" type="checkbox" checked />
+              <input id="tg-policy" type="checkbox" aria-labelledby="lbl-policy" checked />
               <span class="switch-track">
                 <span class="switch-thumb"></span>
               </span>
@@ -475,6 +475,6 @@
       </footer>
     </div>
 
-    <script type="module" src="./app.js?v=3"></script>
+    <script type="module" src="./app.js?v=4"></script>
   </body>
 </html>

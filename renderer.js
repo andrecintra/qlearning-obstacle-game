@@ -3,8 +3,8 @@
  * de espinhos, múltiplos obstáculos, plataformas e overlay visual do Editor de Níveis.
  */
 
-import { GROUND_Y, HEIGHT, WIDTH } from "./engine.js";
-import { N_X_BINS, X_BIN_SIZE } from "./qlearning.js";
+import { GROUND_Y, HEIGHT, WIDTH } from "./engine.js?v=4";
+import { N_X_BINS, X_BIN_SIZE, mulberry32 } from "./qlearning.js?v=4";
 
 const ACTION_ARROWS = ["•", "←", "→", "↑", "↖", "↗"];
 
@@ -59,30 +59,36 @@ function roundRectPath(ctx, x, y, w, h, r) {
   ctx.closePath();
 }
 
-function seededRandom(seed) {
-  let s = seed >>> 0;
-  return () => {
-    s = (s * 1664525 + 1013904223) >>> 0;
-    return s / 4294967296;
-  };
-}
-
 export class GameCanvasRenderer {
   constructor(canvas) {
     this.canvas = canvas;
-    this.canvas.width = WIDTH;
-    this.canvas.height = HEIGHT;
     this.ctx = canvas.getContext("2d");
+    this.dpr = 1;
+    this._setupHiDpi();
 
     this.bgCanvas = this._buildSkyBackground();
+    this.soilGrad = this.ctx.createLinearGradient(0, GROUND_Y, 0, HEIGHT);
+    this.soilGrad.addColorStop(0, SOIL_TOP);
+    this.soilGrad.addColorStop(1, SOIL_BOTTOM);
+    this.abyssGlowGrad = this.ctx.createLinearGradient(0, HEIGHT - 32, 0, HEIGHT);
+    this.abyssGlowGrad.addColorStop(0, "rgba(239, 68, 68, 0)");
+    this.abyssGlowGrad.addColorStop(1, "rgba(239, 68, 68, 0.35)");
+
     this.clouds = [
       { x: 110, y: 92, w: 74, h: 24, speed: 0.18 },
       { x: 430, y: 72, w: 96, h: 28, speed: 0.12 },
       { x: 740, y: 118, w: 68, h: 22, speed: 0.15 },
     ];
     this.particles = [];
-    this.frameCount = 0;
+    this.animTime = 0;
     this.lastStatus = "playing";
+  }
+
+  _setupHiDpi() {
+    this.dpr = Math.min(window.devicePixelRatio || 1, 2);
+    this.canvas.width = Math.round(WIDTH * this.dpr);
+    this.canvas.height = Math.round(HEIGHT * this.dpr);
+    this.ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
   }
 
   _buildSkyBackground() {
@@ -106,8 +112,8 @@ export class GameCanvasRenderer {
     ctx.fillStyle = abyssGrad;
     ctx.fillRect(0, GROUND_Y, WIDTH, HEIGHT - GROUND_Y);
 
-    // Estrelas sutis determinísticas
-    const rand = seededRandom(7);
+    // Estrelas sutis determinísticas (reusa mulberry32 de qlearning.js)
+    const rand = mulberry32(7);
     ctx.fillStyle = STAR_COLOR;
     for (let i = 0; i < 42; i++) {
       const sx = 12 + rand() * (WIDTH - 24);
@@ -182,9 +188,7 @@ export class GameCanvasRenderer {
   }
 
   _drawGround(ctx, engine) {
-    const soilGrad = ctx.createLinearGradient(0, GROUND_Y, 0, HEIGHT);
-    soilGrad.addColorStop(0, SOIL_TOP);
-    soilGrad.addColorStop(1, SOIL_BOTTOM);
+    const soilGrad = this.soilGrad;
 
     const segments = this._getGroundSegments(engine.pits);
     for (const seg of segments) {
@@ -249,10 +253,7 @@ export class GameCanvasRenderer {
 
     // Sinais sutis de perigo dentro de cada abismo
     for (const pit of engine.pits) {
-      const glow = ctx.createLinearGradient(0, HEIGHT - 32, 0, HEIGHT);
-      glow.addColorStop(0, "rgba(239, 68, 68, 0)");
-      glow.addColorStop(1, "rgba(239, 68, 68, 0.35)");
-      ctx.fillStyle = glow;
+      ctx.fillStyle = this.abyssGlowGrad;
       ctx.fillRect(pit.x, HEIGHT - 32, pit.width, 32);
 
       // Pequena marcação de queda
@@ -345,9 +346,12 @@ export class GameCanvasRenderer {
     }
   }
 
-  _updateEffects(engine) {
+  _updateEffects(engine, dt = 1 / 60) {
+    const scale60 = Math.max(0.1, Math.min(3.0, dt * 60));
+    this.animTime += dt;
+
     for (const c of this.clouds) {
-      c.x -= c.speed;
+      c.x -= c.speed * scale60;
       if (c.x + c.w < -20) c.x = WIDTH + 30;
     }
 
@@ -362,10 +366,10 @@ export class GameCanvasRenderer {
 
     const alive = [];
     for (const p of this.particles) {
-      p.x += p.vx;
-      p.y += p.vy;
-      p.vy += p.gravity;
-      p.life -= 1;
+      p.x += p.vx * scale60;
+      p.y += p.vy * scale60;
+      p.vy += p.gravity * scale60;
+      p.life -= scale60;
       if (p.life > 0) alive.push(p);
     }
     this.particles = alive;
@@ -498,8 +502,8 @@ export class GameCanvasRenderer {
     ctx.lineWidth = 2;
     ctx.stroke();
 
-    const wave1 = Math.sin(this.frameCount * 0.12) * 5;
-    const wave2 = Math.sin(this.frameCount * 0.12 + 1.2) * 7;
+    const wave1 = Math.sin(this.animTime * 7.2) * 5;
+    const wave2 = Math.sin(this.animTime * 7.2 + 1.2) * 7;
     ctx.beginPath();
     ctx.moveTo(poleX + 3, poleTop + 6);
     ctx.lineTo(poleX + 32, poleTop + 12 + wave1);
@@ -535,7 +539,8 @@ export class GameCanvasRenderer {
     ctx.font = "bold 12px 'Segoe UI', system-ui, sans-serif";
     ctx.fillStyle = FLAG_ACCENT;
     ctx.textAlign = "center";
-    ctx.fillText("META", poleX + 2, poleBottom + 18);
+    const metaY = poleBottom < GROUND_Y - 10 ? poleTop - 12 : poleBottom + 18;
+    ctx.fillText("META", poleX + 2, metaY);
     ctx.textAlign = "left";
   }
 
@@ -689,16 +694,15 @@ export class GameCanvasRenderer {
   }
 
   _drawParticles(ctx) {
+    if (this.particles.length === 0) return;
     for (const p of this.particles) {
-      const alpha = Math.max(0, Math.min(1, p.life / p.maxLife));
-      ctx.save();
-      ctx.globalAlpha = alpha;
+      ctx.globalAlpha = Math.max(0, Math.min(1, p.life / p.maxLife));
       ctx.fillStyle = p.color;
       ctx.beginPath();
       ctx.arc(p.x, p.y, Math.max(1, p.size), 0, Math.PI * 2);
       ctx.fill();
-      ctx.restore();
     }
+    ctx.globalAlpha = 1;
   }
 
   _drawHud(ctx, engine, extraHud) {
@@ -716,13 +720,6 @@ export class GameCanvasRenderer {
     ctx.textBaseline = "middle";
     const levelTitle = (engine.levelName || "NÍVEL 1").toUpperCase();
     ctx.fillText(levelTitle, 18, 24);
-
-    if (extraHud) {
-      const titleW = ctx.measureText(levelTitle).width;
-      ctx.font = "600 13px 'Segoe UI', system-ui, sans-serif";
-      ctx.fillStyle = PLAYER_HIGHLIGHT;
-      ctx.fillText(extraHud, Math.max(245, 36 + titleW), 24);
-    }
 
     const bestStr = engine.bestSteps !== null ? `${engine.bestSteps}` : "—";
     const stats = [
@@ -747,6 +744,18 @@ export class GameCanvasRenderer {
       ctx.fillStyle = "#94a3b8";
       ctx.fillText(lblText, cursorX, 24);
       cursorX -= 18;
+    }
+
+    if (extraHud) {
+      ctx.font = "bold 15px 'Segoe UI', system-ui, sans-serif";
+      const titleW = ctx.measureText(levelTitle).width;
+      const startX = Math.max(230, 32 + titleW);
+      const maxHudW = Math.max(0, cursorX - startX - 8);
+      if (maxHudW > 60) {
+        ctx.font = "600 13px 'Segoe UI', system-ui, sans-serif";
+        ctx.fillStyle = PLAYER_HIGHLIGHT;
+        ctx.fillText(extraHud, startX, 24, maxHudW);
+      }
     }
     ctx.textBaseline = "alphabetic";
   }
@@ -867,11 +876,11 @@ export class GameCanvasRenderer {
     ctx.restore();
   }
 
-  render(engine, { extraHud = null, isHuman = false, editorState = null, policyAgent = null } = {}) {
-    this.frameCount += 1;
-    this._updateEffects(engine);
+  render(engine, { extraHud = null, isHuman = false, editorState = null, policyAgent = null, dt = 1 / 60 } = {}) {
+    this._updateEffects(engine, dt);
 
     const ctx = this.ctx;
+    ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
     ctx.drawImage(this.bgCanvas, 0, 0);
     this._drawClouds(ctx);
     this._drawGround(ctx, engine);
@@ -895,14 +904,20 @@ export class GameCanvasRenderer {
 /**
  * Desenha a curva de aprendizado (recompensa por época + média móvel de 20) em alta nitidez.
  */
-export function drawLearningChart(canvas, rewards, epsilons = []) {
+export function drawLearningChart(canvas, rewards, epsilons = [], size = null) {
   const dpr = Math.min(window.devicePixelRatio || 1, 2);
-  const rect = canvas.getBoundingClientRect();
-  const cssW = Math.max(240, Math.floor(rect.width || 480));
-  const cssH = Math.max(120, Math.floor(rect.height || 148));
-  if (canvas.width !== Math.floor(cssW * dpr) || canvas.height !== Math.floor(cssH * dpr)) {
-    canvas.width = Math.floor(cssW * dpr);
-    canvas.height = Math.floor(cssH * dpr);
+  let cssW = size?.cssW;
+  let cssH = size?.cssH;
+  if (!cssW || !cssH) {
+    const rect = canvas.getBoundingClientRect();
+    cssW = Math.max(240, Math.floor(rect.width || 480));
+    cssH = Math.max(120, Math.floor(rect.height || 148));
+  }
+  const targetW = Math.floor(cssW * dpr);
+  const targetH = Math.floor(cssH * dpr);
+  if (canvas.width !== targetW || canvas.height !== targetH) {
+    canvas.width = targetW;
+    canvas.height = targetH;
   }
 
   const ctx = canvas.getContext("2d");
